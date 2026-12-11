@@ -15,6 +15,13 @@ services:
       - NET_ADMIN
       - SYS_MODULE
     restart: unless-stopped
+    healthcheck:
+      # Healthy only once tailscaled is up AND logged in (exit != 0 otherwise)
+      test: ["CMD", "tailscale", "status", "--peers=false"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     labels:
       # Updated by scripts/idle-critical-update.sh (idle-gated), not WUD.
       - "wud.watch=false"
@@ -25,7 +32,11 @@ services:
     restart: unless-stopped
     network_mode: "service:ts-traefik"
     depends_on:
-      - ts-traefik
+      ts-traefik:
+        condition: service_healthy
+        # Recreate traefik whenever compose restarts ts-traefik: a shared netns
+        # points at the sidecar's old namespace otherwise.
+        restart: true
     env_file:
       - .env
     environment:

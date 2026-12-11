@@ -239,6 +239,40 @@ _health() {
   fi
 }
 
+# Prints the compose service names, within $1, of containers whose shared
+# network namespace (network_mode: service:X / container:X) is stale: the
+# parent is gone or has (re)started AFTER the child. Such a child shows as
+# "running" but is attached to a dead netns, so its ports are unreachable.
+_stale_netns() {
+  local service="$1" cid mode parent child_start parent_start
+  for cid in $(_compose "$service" ps -q 2>/dev/null); do
+    mode=$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$cid" 2>/dev/null) || continue
+    [[ "$mode" == container:* ]] || continue
+    parent="${mode#container:}"
+    child_start=$(docker inspect -f '{{.State.StartedAt}}' "$cid")
+    if ! parent_start=$(docker inspect -f '{{.State.StartedAt}}' "$parent" 2>/dev/null) \
+       || [[ $(date -d "$parent_start" +%s%N) -gt $(date -d "$child_start" +%s%N) ]]; then
+      docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$cid"
+    fi
+  done
+}
+
+# Recreates (child only, --no-deps) any stale-netns containers in $1.
+# Returns 0 if something was recreated, 1 if nothing needed fixing.
+_heal_netns() {
+  local s="$1"
+  local -a stale
+  mapfile -t stale < <(_stale_netns "$s")
+  [[ "${#stale[@]}" -gt 0 ]] || return 1
+  if _is_blacklisted "$s"; then
+    step "$s has stale netns: ${stale[*]} (blacklisted — skipping)"
+    return 1
+  fi
+  warn "$s has stale shared netns: ${stale[*]} — recreating..."
+  _compose "$s" up -d --no-deps --force-recreate "${stale[@]}" 2>&1 | grep -E "Started|Created|Recreated|Running|Warning|Error" | sed 's/^/     /' || true
+  return 0
+}
+
 _is_blacklisted() {
   local service="$1"
   local clean_list
@@ -663,6 +697,16 @@ cmd_heal() {
       blacklist)
         cmd_heal_blacklist "$@"
         ;;
+      netns)
+        # Safe for cron/boot: ONLY re-attaches containers stuck on a stale
+        # shared netns. Never starts stopped/missing services.
+        local fixed=0
+        for s in "${BOOT_ORDER[@]}"; do
+          [[ "$(_health "$s")" == "running" ]] || continue
+          _heal_netns "$s" && fixed=$((fixed + 1))
+        done
+        info "netns check done — fixed $fixed service(s)."
+        ;;
       *)
         error "Unknown heal subcommand: '$sub'. Usage: ./lab heal [blacklist [add|remove <service>]]"
         ;;
@@ -680,7 +724,11 @@ cmd_heal() {
 
     case "$health" in
       running)
-        info "$s ${DIM}(healthy)${NC}"
+        if _heal_netns "$s"; then
+          healed=$((healed + 1))
+        else
+          info "$s ${DIM}(healthy)${NC}"
+        fi
         ;;
       partial|exited|missing)
         if _is_blacklisted "$s"; then

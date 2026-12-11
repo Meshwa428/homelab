@@ -15,6 +15,13 @@ services:
       - NET_ADMIN
       - SYS_MODULE
     restart: unless-stopped
+    healthcheck:
+      # Healthy only once tailscaled is up AND logged in (exit != 0 otherwise)
+      test: ["CMD", "tailscale", "status", "--peers=false"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     networks: [proxy]
     labels:
       # Updated by scripts/idle-critical-update.sh (idle-gated), not WUD.
@@ -29,7 +36,11 @@ services:
       - ./data:/opt/adguardhome/work
       - ./config:/opt/adguardhome/conf
     depends_on:
-      - ts-dns
+      ts-dns:
+        condition: service_healthy
+        # Recreate adguard whenever compose restarts ts-dns: a shared netns
+        # points at the sidecar's old namespace otherwise.
+        restart: true
     labels:
       # Updated by scripts/idle-critical-update.sh (idle-gated), not WUD.
       - "wud.watch=false"
