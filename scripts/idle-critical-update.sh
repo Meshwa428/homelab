@@ -24,6 +24,8 @@
 #
 # CONFIG (shared/.env, optional):
 #   IDLE_UPDATE_HOUR=3   # 24h local hour this is allowed to run in (default 3)
+#   IDLE_UPDATE_HOLD=vpn # comma-separated services to skip (e.g. while away
+#                        # and the host's Tailscale is the only way in)
 #
 # =============================================================================
 
@@ -46,6 +48,7 @@ SSH_IDLE_GUARD_MINUTES=5
 if [[ -f "$HOMELAB_DIR/shared/.env" ]]; then
   val=$(grep -E "^IDLE_UPDATE_HOUR=" "$HOMELAB_DIR/shared/.env" | cut -d'=' -f2- | sed "s/^[ '\"\t]*//;s/[ '\"\t]*\$//" || true)
   [[ -n "$val" ]] && IDLE_UPDATE_HOUR="$val"
+  IDLE_UPDATE_HOLD=$(grep -E "^IDLE_UPDATE_HOLD=" "$HOMELAB_DIR/shared/.env" | cut -d'=' -f2- | sed "s/^[ '\"\t]*//;s/[ '\"\t]*\$//" || true)
 fi
 
 # ── Gate 1: quiet-hour window ────────────────────────────────────────────────
@@ -104,17 +107,34 @@ log "Idle window confirmed — checking vpn, dns, traefik for updates"
 update_if_changed() {
   local service="$1" compose_rel="$2"
   local compose_file="$HOMELAB_DIR/$compose_rel"
-  local before after
+  local -a dc=(docker compose --env-file "$HOMELAB_DIR/shared/.env" -f "$compose_file")
 
-  before=$(docker compose --env-file "$HOMELAB_DIR/shared/.env" -f "$compose_file" images -q 2>/dev/null | sort | tr '\n' ' ')
-  docker compose --env-file "$HOMELAB_DIR/shared/.env" -f "$compose_file" pull >>"$LOG_FILE" 2>&1
-  after=$(docker compose --env-file "$HOMELAB_DIR/shared/.env" -f "$compose_file" images -q 2>/dev/null | sort | tr '\n' ' ')
+  local hold="${IDLE_UPDATE_HOLD:-}"
+  if [[ ",${hold// /}," == *",$service,"* ]]; then
+    log "$service: on hold (IDLE_UPDATE_HOLD) — skipping"
+    return
+  fi
 
-  if [[ "$before" == "$after" ]]; then
+  "${dc[@]}" pull >>"$LOG_FILE" 2>&1
+
+  # Compare what each container RUNS against what its tag points to NOW.
+  # (`compose images` lists the running containers' images, which a pull
+  # never changes — comparing that before/after the pull is always equal.)
+  local outdated="" cid running tagged
+  for cid in $("${dc[@]}" ps -q 2>/dev/null); do
+    running=$(docker inspect -f '{{.Image}}' "$cid")
+    tagged=$(docker image inspect -f '{{.Id}}' "$(docker inspect -f '{{.Config.Image}}' "$cid")" 2>/dev/null || true)
+    if [[ -n "$tagged" && "$running" != "$tagged" ]]; then
+      outdated+=" $(docker inspect -f '{{.Name}}' "$cid" | tr -d /)"
+    fi
+  done
+
+  if [[ -z "$outdated" ]]; then
     log "$service: already up to date"
     return
   fi
 
+  log "$service: newer image for:$outdated"
   log "$service: new image pulled, recreating"
   if echo "yes" | "$HOMELAB_DIR/lab" restart "$service" >>"$LOG_FILE" 2>&1; then
     log "$service: restarted successfully"
