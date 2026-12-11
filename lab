@@ -1377,6 +1377,7 @@ case "$COMMAND" in
   network) cmd_network "$@" ;;
   model)   cmd_model "$@" ;;
   kiwix)   cmd_kiwix "$@" ;;
+  cron)    "$SCRIPTS_DIR/cron.sh" "$@" ;;
   completions) cmd_completions "$@" ;;
   help|--help|-h) usage ;;
   *)       error "Unknown command: '$COMMAND'. Run './lab help'" ;;

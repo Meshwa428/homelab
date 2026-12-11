@@ -201,6 +201,21 @@ In AdGuard Home -> **Filters** -> **DNS Rewrites**:
 ./lab up
 ```
 
+### 7. Install scheduled jobs
+
+```bash
+./lab cron install
+```
+
+All cron jobs live in [`system/crontab`](system/crontab) — this renders them for wherever the repo is cloned and writes them into your crontab inside a managed block (safe to re-run; other crontab lines are kept). Edit `system/crontab`, never `crontab -e`, then re-run the command. `./lab cron show` prints what is installed, `./lab cron remove` takes it out.
+
+Requires `cron` enabled (`sudo systemctl enable --now cron`) and your user in the `docker` group; the installer warns if either is missing. Installed jobs:
+
+| Schedule | Job |
+|---|---|
+| daily 03:00 | `scripts/idle-critical-update.sh` — idle-gated updates for vpn / dns / traefik |
+| 3 min after boot, then every 10 min | `./lab heal netns` — re-attaches apps stuck on a stale Tailscale-sidecar network namespace (never starts stopped services) |
+
 ---
 
 ## Project Structure

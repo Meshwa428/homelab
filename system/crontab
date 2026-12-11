@@ -1,0 +1,22 @@
+# =============================================================================
+# system/crontab — every scheduled job this homelab needs
+# =============================================================================
+# Single source of truth. Install / update on any machine with:
+#
+#     ./lab cron install
+#
+# @HOMELAB@ is replaced with the absolute path of this repo at install time,
+# so the repo works wherever it is cloned. Jobs run as the user who runs the
+# install (must be in the `docker` group). Edit this file, not `crontab -e`,
+# then re-run `./lab cron install`.
+# =============================================================================
+
+# Idle-gated image updates for vpn / dns / traefik (the remote-access path).
+0 3 * * * @HOMELAB@/scripts/idle-critical-update.sh >> @HOMELAB@/logs/idle-critical-update.cron.log 2>&1
+
+# Re-attach containers stuck on a stale shared netns (network_mode: service:X).
+# After a reboot Docker restores containers in no particular order; if a
+# Tailscale sidecar comes up (or restarts) after its app, the app is left on a
+# dead namespace while still showing "Up". Never starts stopped services.
+@reboot sleep 180 && @HOMELAB@/lab heal netns >> @HOMELAB@/logs/heal-netns.log 2>&1
+*/10 * * * * @HOMELAB@/lab heal netns >> @HOMELAB@/logs/heal-netns.log 2>&1
